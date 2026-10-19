@@ -1,0 +1,71 @@
+name: Build Teacher Bell APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    name: Analyze, test and build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter stable
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Set up Gradle for wrapper bootstrap
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.13'
+
+      - name: Configure Flutter SDK path for Android
+        shell: bash
+        run: |
+          echo "flutter.sdk=$FLUTTER_ROOT" > android/local.properties
+          echo "flutter.versionCode=2" >> android/local.properties
+          echo "flutter.versionName=2.0.0" >> android/local.properties
+
+      - name: Resolve Flutter dependencies
+        run: flutter pub get
+
+      - name: Prepare Android Gradle wrapper
+        shell: bash
+        run: |
+          gradle -p android wrapper --gradle-version 8.13 --distribution-type bin
+          chmod +x android/gradlew
+          test -s android/gradle/wrapper/gradle-wrapper.jar
+
+      - name: Analyze Dart code
+        run: flutter analyze
+
+      - name: Run tests
+        run: flutter test
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Verify APK output
+        run: test -s build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: teacher-bell-release-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
