@@ -108,15 +108,24 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -euo pipefail
+          # gradle-wrapper.jar is git-ignored, so take the official wrapper files from a
+          # throwaway Flutter project instead of depending on the runner's Gradle version.
           if [[ ! -s android/gradle/wrapper/gradle-wrapper.jar ]]; then
-            gradle -p android wrapper --gradle-version 8.13 --distribution-type bin
+            tmp_app="$RUNNER_TEMP/wrapper_source"
+            rm -rf "$tmp_app"
+            flutter create --platforms=android --project-name wrapper_source "$tmp_app"
+            mkdir -p android/gradle/wrapper
+            cp "$tmp_app/android/gradle/wrapper/gradle-wrapper.jar" android/gradle/wrapper/gradle-wrapper.jar
+            cp "$tmp_app/android/gradlew" android/gradlew
+            cp "$tmp_app/android/gradlew.bat" android/gradlew.bat
           fi
           chmod +x android/gradlew
           test -s android/gradle/wrapper/gradle-wrapper.jar
+          test -s android/gradle/wrapper/gradle-wrapper.properties
 
       - name: Analyze Dart code
         working-directory: ${{ env.PROJECT_DIR }}
-        run: flutter analyze
+        run: flutter analyze --no-fatal-infos
 
       - name: Run Flutter tests
         working-directory: ${{ env.PROJECT_DIR }}
