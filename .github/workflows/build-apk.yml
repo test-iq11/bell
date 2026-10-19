@@ -1,11 +1,8 @@
-
 name: Build Teacher Bell APK
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -13,174 +10,130 @@ permissions:
 
 jobs:
   build-android:
-    name: Extract, Analyze and Build APK
+    name: Extract, Analyze, Test and Build APK
     runs-on: ubuntu-latest
-
     steps:
-      # 1. تنزيل ملفات المستودع
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. إعداد Java
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
-      # 3. إعداد Flutter
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      # 4. البحث عن المشروع أو فك الملف المضغوط تلقائياً
-      - name: Find or extract Flutter project
+      - name: Locate or extract Flutter project
         shell: bash
         run: |
           set -euo pipefail
+          project_dir=""
 
-          echo "Searching for pubspec.yaml..."
+          # First, support a project already extracted in the repository.
+          pubspec_path="$(find . -path './.git' -prune -o -path './.github' -prune -o -type f -name pubspec.yaml -print -quit)"
+          if [[ -n "$pubspec_path" ]]; then
+            candidate="$(dirname "$pubspec_path")"
+            if [[ -d "$candidate/android" && -d "$candidate/lib" ]]; then
+              project_dir="$candidate"
+            fi
+          fi
 
-          PROJECT_FILE="$(find . \
-            -type f \
-            -name pubspec.yaml \
-            -not -path './.git/*' \
-            -not -path '*/.dart_tool/*' \
-            -print -quit || true)"
-
-          if [ -z "$PROJECT_FILE" ]; then
-            echo "pubspec.yaml was not found. Searching for ZIP files..."
-
-            ZIP_FILE="$(find . \
-              -type f \
-              -iname '*.zip' \
-              -not -path './.git/*' \
-              -print -quit || true)"
-
-            if [ -z "$ZIP_FILE" ]; then
-              echo "ERROR: No pubspec.yaml or ZIP file found."
-              echo "Upload the Flutter project ZIP to the repository."
+          # Otherwise, inspect ZIP archives and extract the first complete Flutter project.
+          if [[ -z "$project_dir" ]]; then
+            shopt -s nullglob
+            archives=( *.zip *.ZIP )
+            if (( ${#archives[@]} == 0 )); then
+              echo 'ERROR: No Flutter project and no ZIP archive found in repository root.'
+              echo 'Upload the project ZIP to the repository root and keep this workflow at .github/workflows/build-apk.yml.'
               exit 1
             fi
 
-            echo "Found archive: $ZIP_FILE"
-
-            EXTRACT_DIR="$RUNNER_TEMP/teacher_bell_extracted"
-            mkdir -p "$EXTRACT_DIR"
-
-            unzip -oq "$ZIP_FILE" -d "$EXTRACT_DIR"
-
-            PROJECT_FILE="$(find "$EXTRACT_DIR" \
-              -type f \
-              -name pubspec.yaml \
-              -not -path '*/.dart_tool/*' \
-              -print -quit || true)"
+            extract_root="$RUNNER_TEMP/teacher_bell_archives"
+            mkdir -p "$extract_root"
+            for archive in "${archives[@]}"; do
+              echo "Checking archive: $archive"
+              archive_dir="$extract_root/$(basename "$archive" | tr -cd '[:alnum:]_.-')"
+              mkdir -p "$archive_dir"
+              if ! unzip -oq "$archive" -d "$archive_dir"; then
+                echo "Skipping invalid archive: $archive"
+                continue
+              fi
+              candidate_pubspec="$(find "$archive_dir" -type f -name pubspec.yaml -not -path '*/.dart_tool/*' -print -quit || true)"
+              if [[ -n "$candidate_pubspec" ]]; then
+                candidate="$(dirname "$candidate_pubspec")"
+                if [[ -d "$candidate/android" && -d "$candidate/lib" ]]; then
+                  project_dir="$candidate"
+                  echo "Using project from: $archive"
+                  break
+                fi
+              fi
+            done
           fi
 
-          if [ -z "$PROJECT_FILE" ]; then
-            echo "ERROR: The ZIP does not contain pubspec.yaml."
-            echo "Check that the archive contains a complete Flutter project."
+          if [[ -z "$project_dir" ]]; then
+            echo 'ERROR: No ZIP contained a complete Flutter project (pubspec.yaml, lib/, android/).'
             exit 1
           fi
 
-          PROJECT_DIR="$(dirname "$PROJECT_FILE")"
-          PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd)"
+          project_dir="$(cd "$project_dir" && pwd)"
+          echo "PROJECT_DIR=$project_dir" >> "$GITHUB_ENV"
+          echo "Flutter project directory: $project_dir"
+          test -s "$project_dir/pubspec.yaml"
+          test -d "$project_dir/lib"
+          test -d "$project_dir/android"
 
-          echo "Flutter project found at: $PROJECT_DIR"
-
-          if [ ! -d "$PROJECT_DIR/lib" ]; then
-            echo "ERROR: The project does not contain a lib directory."
-            exit 1
-          fi
-
-          if [ ! -d "$PROJECT_DIR/android" ]; then
-            echo "ERROR: The project does not contain an android directory."
-            exit 1
-          fi
-
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-      # 5. التحقق من ملفات المشروع
-      - name: Verify Flutter project
+      - name: Configure Android Flutter SDK path
         shell: bash
         run: |
           set -euo pipefail
-
           cd "$PROJECT_DIR"
-
-          test -f pubspec.yaml
-          test -d lib
-          test -d android
-
-          echo "Project directory: $PROJECT_DIR"
-          echo "pubspec.yaml found."
-          echo "Android directory found."
-
-      # 6. إعداد مسار Flutter داخل Android
-      - name: Configure Android local properties
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cd "$PROJECT_DIR"
-
           mkdir -p android
-
           {
             echo "flutter.sdk=$FLUTTER_ROOT"
-            echo "flutter.versionCode=2"
-            echo "flutter.versionName=2.0.0"
+            echo 'flutter.versionCode=2'
+            echo 'flutter.versionName=2.0.0'
           } > android/local.properties
 
-          cat android/local.properties
+      - name: Resolve Flutter dependencies
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter pub get
 
-      # 7. تنزيل الاعتماديات
-      - name: Get Flutter dependencies
-        run: |
-          cd "$PROJECT_DIR"
-          flutter pub get
-
-      # 8. فحص الكود
-      - name: Analyze Flutter code
-        run: |
-          cd "$PROJECT_DIR"
-          flutter analyze
-
-      # 9. تشغيل الاختبارات إن كانت موجودة
-      - name: Run Flutter tests
+      - name: Prepare Android Gradle wrapper
         shell: bash
-        run: |
-          cd "$PROJECT_DIR"
-
-          if [ -d test ] && find test -type f -name '*_test.dart' -print -quit | grep -q .; then
-            flutter test
-          else
-            echo "No Flutter tests found; skipping."
-          fi
-
-      # 10. بناء APK بنسخة Release
-      - name: Build release APK
-        run: |
-          cd "$PROJECT_DIR"
-          flutter build apk --release
-
-      # 11. التحقق من ملف APK
-      - name: Verify APK
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -euo pipefail
-
-          APK_PATH="$PROJECT_DIR/build/app/outputs/flutter-apk/app-release.apk"
-
-          if [ ! -s "$APK_PATH" ]; then
-            echo "ERROR: APK was not generated."
-            exit 1
+          if [[ ! -s android/gradle/wrapper/gradle-wrapper.jar ]]; then
+            gradle -p android wrapper --gradle-version 8.13 --distribution-type bin
           fi
+          chmod +x android/gradlew
+          test -s android/gradle/wrapper/gradle-wrapper.jar
 
-          ls -lh "$APK_PATH"
+      - name: Analyze Dart code
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter analyze
 
-      # 12. إتاحة APK للتنزيل
+      - name: Run Flutter tests
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter test
+
+      - name: Build release APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter build apk --release
+
+      - name: Verify APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="$PROJECT_DIR/build/app/outputs/flutter-apk/app-release.apk"
+          test -s "$apk"
+          ls -lh "$apk"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -188,3 +141,4 @@ jobs:
           path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 14
+
