@@ -1,4 +1,3 @@
-
 name: Build Teacher Bell APK
 
 on:
@@ -16,6 +15,29 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Locate Flutter project
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f "pubspec.yaml" && -d "android" ]]; then
+            project_dir="."
+          else
+            pubspec_path="$(find . -maxdepth 5 -type f -name pubspec.yaml -not -path '*/.dart_tool/*' -print -quit)"
+            if [[ -z "$pubspec_path" ]]; then
+              echo "ERROR: Could not find pubspec.yaml. Make sure the ZIP has been extracted in the repository."
+              find . -maxdepth 3 -type d -print
+              exit 1
+            fi
+            project_dir="$(dirname "$pubspec_path")"
+            if [[ ! -d "$project_dir/android" ]]; then
+              echo "ERROR: Found pubspec.yaml at $project_dir but no android/ folder beside it."
+              exit 1
+            fi
+          fi
+          project_dir="$(realpath "$project_dir")"
+          echo "PROJECT_DIR=$project_dir" >> "$GITHUB_ENV"
+          echo "Flutter project located at: $project_dir"
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -36,38 +58,46 @@ jobs:
 
       - name: Configure Flutter SDK path for Android
         shell: bash
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
+          mkdir -p android
           echo "flutter.sdk=$FLUTTER_ROOT" > android/local.properties
           echo "flutter.versionCode=2" >> android/local.properties
           echo "flutter.versionName=2.0.0" >> android/local.properties
 
       - name: Resolve Flutter dependencies
+        working-directory: ${{ env.PROJECT_DIR }}
         run: flutter pub get
 
       - name: Prepare Android Gradle wrapper
         shell: bash
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
           gradle -p android wrapper --gradle-version 8.13 --distribution-type bin
           chmod +x android/gradlew
           test -s android/gradle/wrapper/gradle-wrapper.jar
 
       - name: Analyze Dart code
+        working-directory: ${{ env.PROJECT_DIR }}
         run: flutter analyze
 
       - name: Run tests
+        working-directory: ${{ env.PROJECT_DIR }}
         run: flutter test
 
       - name: Build release APK
+        working-directory: ${{ env.PROJECT_DIR }}
         run: flutter build apk --release
 
       - name: Verify APK output
+        working-directory: ${{ env.PROJECT_DIR }}
         run: test -s build/app/outputs/flutter-apk/app-release.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: teacher-bell-release-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 14
 
