@@ -1,4 +1,4 @@
-name: Build Teacher Bell 5.0.0 APK
+name: Build Teacher Bell 6.0.0 APK
 
 on:
   push:
@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      SOURCE_ZIP: teacher_bell_v5.0.0.zip
+      SOURCE_ZIP: teacher_bell_v6.0.0.zip
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -44,7 +44,7 @@ jobs:
           import os, pathlib, zipfile
           source = pathlib.Path(os.environ['GITHUB_WORKSPACE']) / os.environ['SOURCE_ZIP']
           if not source.is_file():
-              raise SystemExit('Upload teacher_bell_v5.0.0.zip to the repository root WITHOUT extracting it.')
+              raise SystemExit('Upload teacher_bell_v6.0.0.zip to the repository root WITHOUT extracting it.')
           root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'teacher_bell_source'
           root.mkdir(parents=True, exist_ok=True)
           with zipfile.ZipFile(source) as archive:
@@ -62,6 +62,16 @@ jobs:
               handle.write(f'PROJECT_DIR={candidates[0]}\n')
           print('Complete Flutter project found.')
           PY
+      - name: Ensure Android SDK platform 36
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK is unavailable}}"
+          if [[ ! -f "$sdk_root/platforms/android-36/android.jar" ]]; then
+            manager="$(command -v sdkmanager || true)"
+            manager="${manager:-$sdk_root/cmdline-tools/latest/bin/sdkmanager}"
+            "$manager" --sdk_root="$sdk_root" "platforms;android-36"
+          fi
       - name: Configure Android SDK paths
         shell: bash
         run: |
@@ -69,10 +79,10 @@ jobs:
           python3 - <<'PY'
           import os, pathlib
           android = pathlib.Path(os.environ['PROJECT_DIR'])/'android'
-          sdk = os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT')
+          sdk = os.environ.get('ANDROID_SDK_ROOT') or os.environ.get('ANDROID_HOME')
           if not sdk:
               raise SystemExit('Android SDK is unavailable on this runner')
-          (android/'local.properties').write_text(f"sdk.dir={sdk}\nflutter.sdk={os.environ['FLUTTER_ROOT']}\nflutter.versionName=5.0.0\nflutter.versionCode=50\n")
+          (android/'local.properties').write_text(f"sdk.dir={sdk}\nflutter.sdk={os.environ['FLUTTER_ROOT']}\nflutter.versionName=6.0.0\nflutter.versionCode=60\n")
           PY
       - name: Generate Gradle wrapper in isolated bootstrap project
         shell: bash
@@ -106,7 +116,7 @@ jobs:
       - name: Publish APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: teacher-bell-v5.0.0-apk
+          name: teacher-bell-v6.0.0-apk
           path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 30
@@ -114,7 +124,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: teacher-bell-v5.0.0-checks
+          name: teacher-bell-v6.0.0-checks
           path: |
             ${{ env.PROJECT_DIR }}/build/app/reports/tests/
             ${{ env.PROJECT_DIR }}/pubspec.lock
