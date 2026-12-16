@@ -1,0 +1,66 @@
+plugins {
+    id "com.android.application"
+    id "org.jetbrains.kotlin.android"
+    id "dev.flutter.flutter-gradle-plugin"
+}
+
+def keyFilePath = System.getenv("BELL_KEYSTORE")
+def passwordPath = System.getenv("BELL_PASSWORD_FILE")
+def releaseSigning = keyFilePath && passwordPath
+
+android {
+    ndkVersion flutter.ndkVersion
+    namespace = "com.school.teacherbell"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "com.school.teacherbell"
+        minSdk = 24
+        targetSdk = 36
+        versionCode = flutter.versionCode
+        versionName = flutter.versionName
+        multiDexEnabled = true
+    }
+
+    compileOptions {
+        coreLibraryDesugaringEnabled true
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = JavaVersion.VERSION_17.toString()
+    }
+
+    signingConfigs {
+        if (releaseSigning) {
+            release {
+                storeFile = file(keyFilePath)
+                storeType = "PKCS12"
+                storePassword = file(passwordPath).getText('UTF-8').trim()
+                keyAlias = "bell"
+                keyPassword = storePassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            // Without a private keystore CI produces an unsigned release.
+            signingConfig = releaseSigning ? signingConfigs.release : null
+            minifyEnabled false
+            shrinkResources false
+        }
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+    implementation 'androidx.core:core-ktx:1.16.0'
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
+}
+
+flutter {
+    source = "../.."
+}

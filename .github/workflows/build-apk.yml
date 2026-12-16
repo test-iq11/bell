@@ -1,8 +1,10 @@
-name: Build Teacher Bell 6.1.1 APK
+name: Build and test Teacher Bell
 
 on:
   push:
-    branches: [main, master]
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -10,123 +12,75 @@ permissions:
 
 concurrency:
   group: teacher-bell-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
-      SOURCE_ZIP: teacher_bell_v6.1.1.zip
+    timeout-minutes: 60
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Java 17
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - name: Flutter 3.41.0
-        uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.41.0'
           channel: stable
           cache: true
-      - name: Gradle 8.14
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14'
-      - name: Extract compressed project safely
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Check Android toolchain
         shell: bash
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import os, pathlib, zipfile
-          source = pathlib.Path(os.environ['GITHUB_WORKSPACE']) / os.environ['SOURCE_ZIP']
-          if not source.is_file():
-              raise SystemExit('Upload teacher_bell_v6.1.1.zip to the repository root WITHOUT extracting it.')
-          root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'teacher_bell_source'
-          root.mkdir(parents=True, exist_ok=True)
-          with zipfile.ZipFile(source) as archive:
-              for item in archive.infolist():
-                  target = (root / item.filename).resolve()
-                  if not target.is_relative_to(root.resolve()):
-                      raise SystemExit('Unsafe archive path')
-                  if (item.external_attr >> 16) & 0o170000 == 0o120000:
-                      raise SystemExit('Symlinks are not accepted in the project archive')
-              archive.extractall(root)
-          candidates = [p.parent for p in root.rglob('pubspec.yaml') if (p.parent/'lib/main.dart').is_file() and (p.parent/'android').is_dir()]
-          if len(candidates) != 1:
-              raise SystemExit('Expected exactly one complete Flutter project with pubspec.yaml, lib/main.dart and android/.')
-          with open(os.environ['GITHUB_ENV'], 'a') as handle:
-              handle.write(f'PROJECT_DIR={candidates[0]}\n')
-          print('Complete Flutter project found.')
-          PY
-      - name: Ensure Android SDK platform 36
-        shell: bash
-        run: |
-          set -euo pipefail
-          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK is unavailable}}"
-          if [[ ! -f "$sdk_root/platforms/android-36/android.jar" ]]; then
-            manager="$(command -v sdkmanager || true)"
-            manager="${manager:-$sdk_root/cmdline-tools/latest/bin/sdkmanager}"
-            "$manager" --sdk_root="$sdk_root" "platforms;android-36"
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Missing Android SDK}}"
+          missing=()
+          for component in 'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'; do
+            if [[ ! -f "$sdk_root/${component/;/\/}/source.properties" ]]; then
+              missing+=("$component")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" "${missing[@]}"
           fi
-      - name: Configure Android SDK paths
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import os, pathlib
-          android = pathlib.Path(os.environ['PROJECT_DIR'])/'android'
-          sdk = os.environ.get('ANDROID_SDK_ROOT') or os.environ.get('ANDROID_HOME')
-          if not sdk:
-              raise SystemExit('Android SDK is unavailable on this runner')
-          (android/'local.properties').write_text(f"sdk.dir={sdk}\nflutter.sdk={os.environ['FLUTTER_ROOT']}\nflutter.versionName=6.1.1\nflutter.versionCode=62\n")
-          PY
-      - name: Generate Gradle wrapper in isolated bootstrap project
-        shell: bash
-        run: |
-          set -euo pipefail
-          bootstrap="$RUNNER_TEMP/bell_gradle_bootstrap"
-          mkdir -p "$bootstrap"
-          printf '%s\n' "rootProject.name = 'bell-wrapper-bootstrap'" > "$bootstrap/settings.gradle"
-          touch "$bootstrap/build.gradle"
-          gradle -p "$bootstrap" wrapper --gradle-version 8.14 --distribution-type bin
-          cp "$bootstrap/gradle/wrapper/gradle-wrapper.jar" "$PROJECT_DIR/android/gradle/wrapper/gradle-wrapper.jar"
-          cp "$bootstrap/gradlew" "$PROJECT_DIR/android/gradlew"
-          cp "$bootstrap/gradlew.bat" "$PROJECT_DIR/android/gradlew.bat"
-          chmod +x "$PROJECT_DIR/android/gradlew"
-          grep -F 'gradle-8.14-bin.zip' "$PROJECT_DIR/android/gradle/wrapper/gradle-wrapper.properties"
-      - name: Resolve packages
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: flutter pub get
-      - name: Analyze all Dart sources
-        working-directory: ${{ env.PROJECT_DIR }}
+
+      - name: Resolve locked Flutter dependencies
+        run: flutter pub get --enforce-lockfile
+      - name: Analyze Dart
         run: flutter analyze --no-pub --fatal-infos
-      - name: Verify scheduling and phone layout
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: flutter test --no-pub --reporter expanded
-      - name: Build release APK
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: flutter build apk --release --no-pub
-      - name: Verify native scheduler cases
-        working-directory: ${{ env.PROJECT_DIR }}/android
-        run: ./gradlew :app:testReleaseUnitTest --no-daemon
-      - name: Publish APK artifact
+      - name: Test Flutter UI and scheduling
+        run: |
+          flutter test --no-pub --reporter expanded test tool/ui_capture.dart
+          dart tool/check_domain.dart
+      - name: Build unsigned APK and Android App Bundle from source
+        run: |
+          flutter build apk --release --no-pub
+          flutter build appbundle --release --no-pub
+          test -s build/app/outputs/flutter-apk/app-release.apk
+          test -s build/app/outputs/bundle/release/app-release.aab
+      - name: Test Android scheduler and vibration
+        working-directory: android
+        run: ./gradlew :app:testReleaseUnitTest
+      - name: Save unsigned builds for verification
         uses: actions/upload-artifact@v4
         with:
-          name: teacher-bell-v6.1.1-apk
-          path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-release.apk
+          name: teacher-bell-unsigned-${{ github.run_number }}
+          path: |
+            build/app/outputs/flutter-apk/app-release.apk
+            build/app/outputs/bundle/release/app-release.aab
           if-no-files-found: error
-          retention-days: 30
-      - name: Publish diagnostic results
+          compression-level: 0
+          retention-days: 7
+      - name: Save test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: teacher-bell-v6.1.1-checks
+          name: teacher-bell-checks-${{ github.run_number }}
           path: |
-            ${{ env.PROJECT_DIR }}/build/app/reports/tests/
-            ${{ env.PROJECT_DIR }}/pubspec.lock
+            build/app/reports/tests/testReleaseUnitTest/
+            build/bell-check.png
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 7
